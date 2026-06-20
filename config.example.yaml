@@ -1,0 +1,87 @@
+# =============================================================================
+# Agent boilerplate — example configuration.
+#
+# Substitution rules:
+#   - ${VAR}            -> value of env var VAR (error if unset)
+#   - ${VAR:-default}   -> value of env var VAR, or `default` if unset
+#
+# The framework code NEVER reads environment variables directly. Only this YAML
+# file does, via the syntax above. Everything else is explicit.
+# =============================================================================
+
+agent:
+  name: assistant
+
+  # ---------------------------------------------------------------------------
+  # Model — LLM provider, model name, generation params, credentials.
+  # ---------------------------------------------------------------------------
+  model:
+    provider: gemini              # see agent/llm.py for registered providers
+    name: gemini-2.5-flash        # any model the provider supports
+    temperature: 0.7
+    max_output_tokens: 2048
+    reasoning_level: medium       # low | medium | high  -> thinking_budget
+
+    credentials:
+      api_key: ${GEMINI_API_KEY}  # required for Gemini
+
+    # Extra kwargs forwarded verbatim to the provider SDK.
+    # Provider-specific — keep narrow.
+    extra: {}
+
+  # ---------------------------------------------------------------------------
+  # OpenRouter — drop-in alternative. To switch, change the block above to:
+  #
+  #   model:
+  #     provider: openrouter
+  #     name: openai/gpt-4o-mini    # any model at openrouter.ai/models
+  #     temperature: 0.7
+  #     max_output_tokens: 2048
+  #     reasoning_level: medium     # mapped to OpenRouter `reasoning.effort`
+  #
+  #     credentials:
+  #       api_key: ${OPENROUTER_API_KEY}
+  #
+  #     # Pass any OpenAI-compatible extras (top_p, frequency_penalty, ...).
+  #     # `model_kwargs` is merged with the reasoning_level mapping above.
+  #     extra:
+  #       default_headers:
+  #         HTTP-Referer: https://your-site.example
+  #         X-Title: My Agent
+  # ---------------------------------------------------------------------------
+
+  # ---------------------------------------------------------------------------
+  # Tools — only the ones listed here are bound to the agent.
+  # Built-ins live in agent/tools.py. Custom tools can be registered via
+  # `agent.tools.register(...)` and then referenced here by name.
+  # ---------------------------------------------------------------------------
+  tools:
+    enabled:
+      - current_time
+      - calculator
+      - echo
+
+  # ---------------------------------------------------------------------------
+  # System prompt — Jinja2 template. Variables are resolved at load time.
+  # StrictUndefined is on, so missing variables raise an error immediately.
+  # ---------------------------------------------------------------------------
+  prompt:
+    template: |
+      You are {{ name }}, a helpful AI assistant.
+      Today is {{ date }}.
+      Always answer in {{ language }}.
+
+      You have access to tools — use them when they help.
+      Be concise.
+    variables:
+      name: Assistant
+      date: "2026-01-01"
+      language: en
+
+  # Maximum steps (LLM calls + tool calls) per user turn.
+  recursion_limit: 25
+
+# Optional UI hints — surfaced by app.py.
+ui:
+  title: Agent Playground
+  page_icon: "🤖"
