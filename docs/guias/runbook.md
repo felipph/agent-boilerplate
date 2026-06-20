@@ -144,9 +144,9 @@ Health check OK.
 
 **Remediação:**
 
-1. Abra o painel **Events** do playground (ou extraia `agent.events` via
-   API programática) e procure o loop: qual tool está sendo chamada
-   repetidamente?
+1. Abra o painel **Events** do playground e expanda `▸ Eventos brutos
+   (avançado)` (ou extraia `agent.events` via API programática) e procure
+   o loop: qual tool está sendo chamada repetidamente?
 
 2. Causas comuns:
    - Tool retornando erro ou string vazia → modelo tenta de novo.

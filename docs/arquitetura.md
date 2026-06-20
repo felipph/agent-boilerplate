@@ -87,7 +87,10 @@ do Streamlit.
 
 **`app.py`** — playground Streamlit.
 Chat à esquerda; sidebar com três abas: **Config** (YAML resolvido),
-**Prompt** (renderizado), **Events** (stream completo da sessão).
+**Prompt** (renderizado), **Events** (linha do tempo de turnos user →
+assistant → tool → … construída durante o `agent.stream()`, mais um
+expander colapsável com o stream bruto de eventos do LangGraph para
+diagnóstico avançado).
 
 ## Fluxo de dados
 
@@ -101,7 +104,11 @@ Uma execução completa do `stream()`:
 5. Cada evento é capturado em modo `messages` (chunks de tokens) e modo
    `updates` (mudanças de estado por nó).
 6. `EventLog.add(mode, event)` registra tudo com timestamp.
-7. O playground lê o `EventLog` e renderiza incrementalmente.
+7. O playground agrupa os eventos em **turnos** (user, assistant, tool) à
+   medida que o stream avança e os persiste em `st.session_state["debug_turns"]`.
+   A aba Events mostra essa timeline por padrão; o dump bruto do
+   `EventLog` continua acessível num expander "Eventos brutos (avançado)"
+   para diagnóstico profundo (ex.: debugar loops — ver runbook).
 
 ## Dependências externas
 

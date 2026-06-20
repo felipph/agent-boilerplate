@@ -3,15 +3,73 @@
 Run with:
     streamlit run app.py
 
-The app exposes a chat UI on the main panel and a debug sidebar with three
-tabs: Config, Prompt, and Events. The debug panel reads from
-`agent.events` and the live message history.
+A app expõe um chat no painel principal e uma sidebar de debug com três
+abas: Config, Prompt e Events. A aba Events mostra uma linha do tempo
+de turnos construída incrementalmente durante o stream do agente
+(`st.session_state["debug_turns"]`). O dump bruto dos eventos do
+LangGraph continua disponível em `agent.events` e é mostrado num
+expander colapsável dentro da mesma aba para diagnóstico avançado.
 """
 from __future__ import annotations
+
+from datetime import datetime
+from typing import Any
 
 import streamlit as st
 
 from agent import Agent
+
+
+def render_debug_turns(turns: list[dict]) -> None:
+    """Renderiza a linha do tempo de turnos da sessão na aba Events."""
+    if not turns:
+        st.caption(
+            f"_{len(turns)} turnos registrados · {len(agent.events)} eventos "
+            f"brutos_"
+        )
+        st.caption("_Nenhum turno registrado ainda. Envie uma mensagem._")
+        return
+
+    st.caption(
+        f"{len(turns)} turnos registrados · {len(agent.events)} eventos brutos"
+    )
+    total = len(turns)
+    for idx, turn in enumerate(reversed(turns)):
+        turn_no = total - idx
+        role = turn.get("role", "")
+        ts = turn.get("ts", "")
+
+        if role == "user":
+            header = f"👤 Usuário · turno {turn_no} · {ts}"
+        elif role == "assistant":
+            header = f"🤖 Assistente · turno {turn_no} · {ts}"
+        elif role == "tool":
+            header = f"🔧 Tool: {turn.get('name', '?')} · turno {turn_no} · {ts}"
+        else:
+            header = f"❓ {role} · turno {turn_no} · {ts}"
+
+        with st.container(border=True):
+            st.markdown(header)
+
+            if role == "tool":
+                st.markdown("**Args**")
+                st.code(str(turn.get("args", "")), language="json")
+                st.markdown("**Result**")
+                st.code(str(turn.get("result", "")), language="text")
+            else:
+                content = turn.get("content", "")
+                if content:
+                    st.markdown(content)
+                for tc in turn.get("tool_calls", []):
+                    with st.expander(f"🔧 {tc.get('name', '?')}", expanded=False):
+                        st.code(str(tc.get("args", "")), language="json")
+
+    with st.expander("▸ Eventos brutos (avançado)", expanded=False):
+        events = list(reversed(agent.events.all()))
+        for evt in events[:50]:
+            with st.expander(f"[{evt.timestamp}] {evt.kind}"):
+                st.json(to_jsonable(evt.data))
+
 
 
 # ---------------------------------------------------------------------------
@@ -66,12 +124,12 @@ with st.sidebar:
 
     cols = st.columns(2)
     if cols[0].button("🔄 Reload", use_container_width=True):
-        for key in ("agent", "messages", "debug_log", "config_path"):
+        for key in ("agent", "messages", "debug_turns", "config_path"):
             st.session_state.pop(key, None)
         st.rerun()
     if cols[1].button("🧹 Clear chat", use_container_width=True):
         st.session_state["messages"] = []
-        st.session_state["debug_log"] = []
+        st.session_state["debug_turns"] = []
         if "agent" in st.session_state:
             st.session_state.agent.events.clear()
         st.rerun()
@@ -88,7 +146,7 @@ def _make_agent(path: str) -> Agent:
 
 try:
     if st.session_state.get("config_path") != config_path:
-        for key in ("agent", "messages", "debug_log"):
+        for key in ("agent", "messages", "debug_turns"):
             st.session_state.pop(key, None)
         st.session_state["config_path"] = config_path
 
@@ -104,7 +162,7 @@ except Exception as exc:
     st.stop()
 
 st.session_state.setdefault("messages", [])
-st.session_state.setdefault("debug_log", [])
+st.session_state.setdefault("debug_turns", [])
 
 
 # ---------------------------------------------------------------------------
@@ -149,6 +207,23 @@ for msg in st.session_state["messages"]:
 # Chat input
 # ---------------------------------------------------------------------------
 
+def _ts() -> str:
+    """ISO 8601 com precisão de segundos — mesmo formato de `EventLog`."""
+    return datetime.now().isoformat(timespec="seconds")
+
+
+def _content_to_text(content: Any) -> str:
+    """Normaliza `content` (str | list[dict|str]) em texto plano."""
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "".join(
+            p.get("text", "") if isinstance(p, dict) else str(p)
+            for p in content
+        )
+    return str(content)
+
+
 if prompt := st.chat_input("Send a message..."):
     st.session_state["messages"].append({"role": "user", "content": prompt})
     with st.chat_message("user"):
@@ -156,27 +231,53 @@ if prompt := st.chat_input("Send a message..."):
 
     with st.chat_message("assistant"):
         response_placeholder = st.empty()
-        full_response = ""
-        partial_calls: dict[str, dict] = {}
+
+        turns: list[dict] = [{"role": "user", "content": prompt, "ts": _ts()}]
+        # wrapper mutável de uma string — contorna a ausência de enclosing
+        # function scope (with/if não criam um) para reatribuir do flush
+        current_text: list[str] = [""]
+        current_calls: dict[str, dict] = {}
+
+        full_response: str = ""
+        chat_tool_calls: list[dict] = []
+
+        def flush_assistant(tool_calls: list[dict] | None = None) -> None:
+            text = current_text[0]
+            calls = tool_calls if tool_calls is not None else list(current_calls.values())
+            if not text and not calls:
+                return
+            turns.append({
+                "role": "assistant",
+                "content": text,
+                "tool_calls": [
+                    {"name": c["name"], "args": c.get("args", "")}
+                    for c in calls
+                ],
+                "ts": _ts(),
+            })
+            current_text[0] = ""
 
         try:
             for mode, event in agent.stream(prompt):
-                st.session_state["debug_log"].append(
-                    {"mode": mode, "event": to_jsonable(event)}
-                )
-
                 if mode == "messages":
-                    # event is (message_chunk, metadata)
                     msg_chunk = event[0] if isinstance(event, tuple) else event
-                    chunk_text = getattr(msg_chunk, "content", "") or ""
-                    if isinstance(chunk_text, list):
-                        chunk_text = "".join(
-                            p.get("text", "") if isinstance(p, dict) else str(p)
-                            for p in chunk_text
-                        )
-                    if chunk_text:
-                        full_response += chunk_text
-                        response_placeholder.markdown(full_response + "▌")
+                    chunk_type = getattr(msg_chunk, "type", "")
+                    chunk_content = getattr(msg_chunk, "content", "") or ""
+
+                    if chunk_type == "tool":
+                        # tool result pode chegar via "messages" antes/depois
+                        # do "updates" correspondente
+                        tc_id = getattr(msg_chunk, "tool_call_id", None)
+                        if tc_id and tc_id in current_calls:
+                            current_calls[tc_id]["result"] = _content_to_text(
+                                chunk_content
+                            )
+                    else:
+                        text = _content_to_text(chunk_content)
+                        current_text[0] += text
+                        full_response += text
+                        if text:
+                            response_placeholder.markdown(full_response + "▌")
 
                 elif mode == "updates":
                     for _node, node_state in event.items():
@@ -187,8 +288,9 @@ if prompt := st.chat_input("Send a message..."):
                         )
                         for m in msgs:
                             if getattr(m, "tool_calls", None):
+                                flush_assistant(tool_calls=list(m.tool_calls))
                                 for tc in m.tool_calls:
-                                    partial_calls[tc["id"]] = {
+                                    current_calls[tc["id"]] = {
                                         "name": tc["name"],
                                         "args": tc["args"],
                                         "result": "",
@@ -196,9 +298,21 @@ if prompt := st.chat_input("Send a message..."):
                             if (
                                 getattr(m, "type", "") == "tool"
                                 and getattr(m, "tool_call_id", None)
-                                and getattr(m, "tool_call_id") in partial_calls
+                                and getattr(m, "tool_call_id") in current_calls
                             ):
-                                partial_calls[m.tool_call_id]["result"] = m.content
+                                tc_id = m.tool_call_id
+                                current_calls[tc_id]["result"] = _content_to_text(
+                                    m.content
+                                )
+                                info = current_calls.pop(tc_id)
+                                turns.append({
+                                    "role": "tool",
+                                    "name": info["name"],
+                                    "args": info["args"],
+                                    "result": info["result"],
+                                    "ts": _ts(),
+                                })
+                                chat_tool_calls.append(info)
         except Exception as exc:
             response_placeholder.error(f"Error during agent run: {exc}")
             st.session_state["messages"].append({
@@ -206,16 +320,19 @@ if prompt := st.chat_input("Send a message..."):
                 "content": f"_Error: {exc}_",
                 "tool_calls": [],
             })
+            flush_assistant()
         else:
             response_placeholder.markdown(full_response or "_(no response)_")
-            tool_calls = list(partial_calls.values())
-            for tc in tool_calls:
+            flush_assistant()
+            for tc in chat_tool_calls:
                 render_tool_call(tc)
             st.session_state["messages"].append({
                 "role": "assistant",
                 "content": full_response,
-                "tool_calls": tool_calls,
+                "tool_calls": chat_tool_calls,
             })
+
+        st.session_state["debug_turns"].extend(turns)
 
 
 # ---------------------------------------------------------------------------
@@ -237,8 +354,5 @@ with st.sidebar:
         st.code(agent.system_prompt, language="markdown")
 
     with tab_events:
-        st.caption(f"{len(agent.events)} events recorded this session")
-        events = list(reversed(agent.events.all()))
-        for evt in events[:50]:
-            with st.expander(f"[{evt.timestamp}] {evt.kind}"):
-                st.json(to_jsonable(evt.data))
+        render_debug_turns(st.session_state["debug_turns"])
+
